@@ -1,117 +1,316 @@
 import streamlit as st
 import pandas as pd
 import numpy as np
+import plotly.graph_objects as go
+import random
 from datetime import datetime, timedelta
 
-# ========== 1. 页面设置 ==========
-st.set_page_config(page_title="微生物QC数据模拟器", layout="centered")
-st.title("🧪 微生物QC - 环境监测数据模拟与快筛")
-st.caption("模拟A/B/C级洁净区沉降菌数据，一键生成报告")
+# ============================
+# 1. 页面基本配置
+# ============================
+st.set_page_config(page_title="微生物QC数据处理站", layout="wide")
+st.title("🧬 微生物 QC 数据处理工具（符合 GMP 合规）")
 
-# ========== 2. 初始化数据（点一下按钮才刷新） ==========
-# 如果session_state里没有数据，或者用户点了"生成新数据"，就重新造一批
-if 'df' not in st.session_state:
-    st.session_state.df = None
+# ============================
+# 2. 全局配置：按级别的警戒限/行动限
+# ============================
+QC_LIMITS = {
+    "A级": {"alert": 0.5, "action": 1},
+    "B级": {"alert": 5, "action": 10},
+    "C级": {"alert": 50, "action": 100},
+    "D级": {"alert": 100, "action": 200},
+}
 
-# 点击按钮触发数据生成
-if st.button("🔄 生成新的模拟数据"):
-    # 定义3个洁净级别（A级最严，C级最松）
-    rooms = ['A级灌装间', 'B级走廊', 'C级配制间']
-    
-    # 生成过去30天的日期列表（从今天往前推30天）
-    end_date = datetime.today()
-    dates = [end_date - timedelta(days=i) for i in range(30, 0, -1)]
-    
+# ============================
+# 3. 工具函数
+# ============================
+def generate_sample_em_data():
+    """生成模拟环境监测数据（30天，按级别随机）"""
+    start = datetime(2026, 1, 1)
+    dates = [start + timedelta(days=i) for i in range(30)]
     data = []
-    for date in dates:
-        for room in rooms:
-            # 根据不同级别设定不同的菌落数基准（泊松分布模拟计数数据）
-            if room == 'A级灌装间':
-                base_mean = 0.3   # A级通常非常洁净，均值接近0
-            elif room == 'B级走廊':
-                base_mean = 1.0   # B级稍高
-            else:  # C级配制间
-                base_mean = 2.5   # C级允许有少量菌落
-            
-            # 生成基础菌落数
-            cfu = np.random.poisson(lam=base_mean)
-            
-            # 模拟偶尔的"异常波动"（比如人员操作失误导致污染）
-            # 5%的概率爆发一次污染，额外加3~8个菌落
-            if np.random.rand() < 0.05:
-                cfu += np.random.randint(3, 9)
-            
-            data.append([date.strftime('%Y-%m-%d'), room, cfu])
-    
-    # 转成DataFrame
-    df = pd.DataFrame(data, columns=['日期', '房间', '菌落数(cfu)'])
-    st.session_state.df = df  # 存进缓存，防止页面刷新丢失
+    for d in dates:
+        grade = random.choice(["A级", "B级", "C级", "D级"])
+        if grade == "A级":
+            val = round(max(0, random.gauss(0.2, 0.15)), 2)
+        elif grade == "B级":
+            val = round(max(0, random.gauss(4, 3)), 2)
+        elif grade == "C级":
+            val = round(max(0, random.gauss(60, 30)), 2)
+        else:  # D级
+            val = round(max(0, random.gauss(150, 50)), 2)
+        data.append({"日期": d, "洁净级别": grade, "浮游菌(cfu/m³)": val})
+    return pd.DataFrame(data)
 
-# ========== 3. 展示数据和分析结果 ==========
-df = st.session_state.df
+def generate_sample_endotoxin():
+    """生成模拟内毒素标准曲线数据"""
+    conc = [0.00, 0.05, 0.10, 0.25, 0.50, 1.00]
+    od = [0.010, 0.085, 0.152, 0.340, 0.580, 0.890]
+    return pd.DataFrame({"浓度(EU/mL)": conc, "OD值": od})
 
-if df is not None:
-    # ---- 3.1 原始数据预览 ----
-    st.subheader("📋 模拟原始数据（最近5条）")
-    st.dataframe(df.head(10), use_container_width=True)
-    st.caption(f"总记录数：{len(df)} 条 | 涉及房间：{df['房间'].nunique()} 个")
+def linear_regression(x, y):
+    """返回斜率、截距、R²"""
+    n = len(x)
+    sum_x = np.sum(x)
+    sum_y = np.sum(y)
+    sum_xy = np.sum(x * y)
+    sum_x2 = np.sum(x ** 2)
+    slope = (n * sum_xy - sum_x * sum_y) / (n * sum_x2 - sum_x ** 2)
+    intercept = (sum_y - slope * sum_x) / n
+    y_pred = slope * x + intercept
+    ss_res = np.sum((y - y_pred) ** 2)
+    ss_tot = np.sum((y - np.mean(y)) ** 2)
+    r2 = 1 - ss_res / ss_tot if ss_tot != 0 else 0
+    return slope, intercept, r2
 
-    # ---- 3.2 核心指标卡片（QC最关心的几个数） ----
-    col1, col2, col3, col4 = st.columns(4)
-    col1.metric("📊 总样本数", len(df))
-    col2.metric("🧫 总平均菌落", f"{df['菌落数(cfu)'].mean():.2f}")
-    col3.metric("📈 最高菌落数", df['菌落数(cfu)'].max())
-    col4.metric("🏠 涉及房间数", df['房间'].nunique())
+def plot_em_trend(df, grade, limits):
+    """绘制环境监测趋势图（带警戒/纠偏线）"""
+    df_f = df[df["洁净级别"] == grade]
+    if df_f.empty:
+        fig = go.Figure()
+        fig.add_annotation(text="无数据", showarrow=False)
+        return fig
 
-    st.divider()
+    alert = limits["alert"]
+    action = limits["action"]
 
-    # ---- 3.3 按房间分组统计（重要！） ----
-    st.subheader("📊 各房间统计对比")
-    # 用groupby计算每个房间的平均值、最大值、超标次数（>5cfu视为超标）
-    stats = df.groupby('房间')['菌落数(cfu)'].agg(['mean', 'max', 'count']).reset_index()
-    stats.columns = ['房间', '平均菌落数', '最大菌落数', '检测次数']
-    
-    # 再算一个"超标次数"列
-    exceed_counts = df[df['菌落数(cfu)'] > 5].groupby('房间').size()
-    stats['超标次数(>5)'] = stats['房间'].map(exceed_counts).fillna(0).astype(int)
-    
-    # 显示表格
-    st.dataframe(stats, use_container_width=True)
-
-    # ---- 3.4 画柱状图（平均菌落数对比） ----
-    st.subheader("📈 各房间平均菌落数对比")
-    # Streamlit自带柱状图，一行代码搞定
-    st.bar_chart(data=stats.set_index('房间')['平均菌落数'])
-
-    # ---- 3.5 超标预警（最实用的功能） ----
-    st.divider()
-    st.subheader("🚨 超标预警（菌落数 > 5 cfu/皿）")
-    
-    exceed_df = df[df['菌落数(cfu)'] > 5]
-    if len(exceed_df) > 0:
-        st.error(f"⚠️ 发现 {len(exceed_df)} 条超标记录，请关注以下点位：")
-        st.dataframe(exceed_df, use_container_width=True)
-        
-        # 统计哪个房间超标最多
-        top_room = exceed_df['房间'].value_counts().index[0]
-        st.warning(f"🔥 超标最频繁的房间是：**{top_room}**，建议优先清洁消毒。")
-    else:
-        st.success("✅ 所有点位菌落数均在合格范围内，环境状态良好！")
-
-    # ---- 3.6 一键导出结果（可选） ----
-    st.divider()
-    # 把统计结果转成csv供下载（简单模拟报告）
-    csv = stats.to_csv(index=False).encode('utf-8')
-    st.download_button(
-        label="📥 下载统计报告 (CSV格式)",
-        data=csv,
-        file_name=f"环境监测快报_{datetime.today().strftime('%Y%m%d')}.csv",
-        mime='text/csv',
+    fig = go.Figure()
+    fig.add_trace(go.Scatter(
+        x=df_f["日期"], y=df_f["浮游菌(cfu/m³)"],
+        mode='lines+markers', name='监测值',
+        line=dict(color='royalblue', width=2),
+        marker=dict(size=8)
+    ))
+    fig.add_hline(y=alert, line_dash="dash", line_color="orange",
+                  annotation_text=f"警戒限 {alert}", annotation_position="top right")
+    fig.add_hline(y=action, line_dash="dash", line_color="red",
+                  annotation_text=f"纠偏限 {action}", annotation_position="bottom right")
+    fig.update_layout(
+        title=f"{grade} 浮游菌趋势",
+        xaxis_title="日期", yaxis_title="cfu/m³",
+        height=450, template="plotly_white"
     )
+    return fig
 
-else:
-    # 首次打开页面，还没点按钮时的提示
-    st.info("👆 点击上面的 **'生成新的模拟数据'** 按钮开始体验")
+def plot_endotoxin_curve(df):
+    """绘制内毒素标准曲线"""
+    x = df["浓度(EU/mL)"].values
+    y = df["OD值"].values
+    slope, intercept, r2 = linear_regression(x, y)
 
-# ========== 底部注释 ==========
-st.caption("💡 数据纯属模拟，用于演示Streamlit在QC场景中的应用 | 超标阈值设为 5 cfu/皿")
+    x_range = np.linspace(0, max(x)*1.1, 50)
+    y_range = slope * x_range + intercept
+
+    fig = go.Figure()
+    fig.add_trace(go.Scatter(
+        x=x, y=y, mode='markers', name='实测值',
+        marker=dict(size=12, color='red')
+    ))
+    fig.add_trace(go.Scatter(
+        x=x_range, y=y_range, mode='lines', name=f'拟合线 (R²={r2:.4f})',
+        line=dict(color='green', width=2)
+    ))
+    fig.update_layout(
+        title=f"内毒素标准曲线 (Y = {slope:.3f}X + {intercept:.3f})",
+        xaxis_title="浓度 (EU/mL)", yaxis_title="OD值 (405nm)",
+        height=450, template="plotly_white"
+    )
+    return fig, slope, intercept, r2
+
+def perform_sst(df, slope, intercept, r2):
+    """系统适用性验证 (SST)"""
+    checks = {}
+    blank_row = df[df["浓度(EU/mL)"] == 0]
+    if not blank_row.empty:
+        blank_od = blank_row["OD值"].values[0]
+        checks["空白OD值 < 0.050"] = {
+            "value": f"{blank_od:.4f}",
+            "pass": blank_od < 0.050
+        }
+    else:
+        checks["空白OD值 < 0.050"] = {"value": "未检测", "pass": False}
+
+    checks["决定系数 R² ≥ 0.980"] = {
+        "value": f"{r2:.4f}",
+        "pass": r2 >= 0.980
+    }
+
+    max_bias = 0.0
+    if slope != 0 and len(df) > 2:
+        y_pred = slope * df["浓度(EU/mL)"] + intercept
+        for i, row in df.iterrows():
+            if row["浓度(EU/mL)"] == 0:
+                continue
+            theo = row["OD值"]
+            pred = slope * row["浓度(EU/mL)"] + intercept
+            if theo != 0:
+                bias = abs((theo - pred) / theo) * 100
+                if bias > max_bias:
+                    max_bias = bias
+        checks["各点相对偏差 < 20% (最大偏差)"] = {
+            "value": f"{max_bias:.2f}%",
+            "pass": max_bias < 20.0
+        }
+    else:
+        checks["各点相对偏差 < 20% (最大偏差)"] = {"value": "无法计算", "pass": False}
+
+    overall = all([v["pass"] for k, v in checks.items() if "pass" in v])
+    return checks, overall
+
+# ============================
+# 4. 数据初始化
+# ============================
+if "em_df" not in st.session_state:
+    st.session_state.em_df = generate_sample_em_data()
+if "endo_df" not in st.session_state:
+    st.session_state.endo_df = generate_sample_endotoxin()
+
+# ============================
+# 5. 侧边栏（模块切换 + 限值参考）
+# ============================
+st.sidebar.title("📂 功能导航")
+page = st.sidebar.radio(
+    "选择模块",
+    ["📈 环境监测趋势", "🧪 内毒素标准曲线"],
+    index=0
+)
+
+# 显示当前模块
+st.sidebar.markdown(f"**当前页面：** {page}")
+
+st.sidebar.markdown("---")
+st.sidebar.subheader("📋 警戒限 / 行动限参考")
+st.sidebar.dataframe(
+    pd.DataFrame(QC_LIMITS).T.rename_axis("级别").reset_index(),
+    use_container_width=True,
+    hide_index=True
+)
+st.sidebar.caption("注：行动限超过时需启动调查")
+
+st.sidebar.markdown("---")
+if st.sidebar.button("🔄 重置模拟数据"):
+    st.session_state.em_df = generate_sample_em_data()
+    st.session_state.endo_df = generate_sample_endotoxin()
+    st.sidebar.success("已重置！")
+    st.rerun()
+
+st.sidebar.caption("v1.0 | 数据只读 · 合规设计")
+
+# ============================
+# 6. 页面1：环境监测趋势
+# ============================
+if page == "📈 环境监测趋势":
+    st.header("📈 洁净区环境监测趋势分析")
+
+    uploaded_em = st.file_uploader("上传环境监测数据 (Excel/CSV)", type=["xlsx", "csv"], key="em_upload")
+    if uploaded_em is not None:
+        try:
+            if uploaded_em.name.endswith('.csv'):
+                df_new = pd.read_csv(uploaded_em)
+            else:
+                df_new = pd.read_excel(uploaded_em)
+            if all(col in df_new.columns for col in ["日期", "洁净级别", "浮游菌(cfu/m³)"]):
+                st.session_state.em_df = df_new
+                st.success("文件加载成功！")
+            else:
+                st.error("列名不符，请确保包含：日期, 洁净级别, 浮游菌(cfu/m³)")
+        except Exception as e:
+            st.error(f"解析失败: {e}")
+
+    df_em = st.session_state.em_df.copy()
+    grades = sorted(df_em["洁净级别"].unique().tolist())
+    selected_grade = st.selectbox("选择洁净级别", grades)
+
+    if selected_grade:
+        fig = plot_em_trend(df_em, selected_grade, QC_LIMITS[selected_grade])
+        st.plotly_chart(fig, use_container_width=True)
+
+    with st.expander("📄 查看原始监测数据（只读）"):
+        st.dataframe(
+            df_em[df_em["洁净级别"] == selected_grade],
+            use_container_width=True,
+            hide_index=True
+        )
+
+# ============================
+# 7. 页面2：内毒素标准曲线
+# ============================
+else:  # 内毒素页面
+    st.header("🧪 内毒素标准曲线拟合与系统验证 (SST)")
+
+    uploaded_endo = st.file_uploader("上传标准曲线数据 (列名: 浓度(EU/mL), OD值)", type=["xlsx", "csv"], key="endo_upload")
+    if uploaded_endo is not None:
+        try:
+            if uploaded_endo.name.endswith('.csv'):
+                df_new = pd.read_csv(uploaded_endo)
+            else:
+                df_new = pd.read_excel(uploaded_endo)
+            if all(col in df_new.columns for col in ["浓度(EU/mL)", "OD值"]):
+                st.session_state.endo_df = df_new
+                st.success("文件加载成功！")
+            else:
+                st.error("列名不符，请确保包含：浓度(EU/mL), OD值")
+        except Exception as e:
+            st.error(f"解析失败: {e}")
+
+    df_endo_original = st.session_state.endo_df.copy()
+
+    st.subheader("📄 原始数据（只读）")
+    st.dataframe(df_endo_original, use_container_width=True, hide_index=True)
+
+    # 异常值排除控制
+    st.divider()
+    st.subheader("🔍 数据点纳入/排除控制")
+    st.caption("勾选表示将该点从计算中排除（原始数据保留）")
+
+    exclude_flags = {}
+    cols = st.columns(min(len(df_endo_original), 6))
+    for idx, (i, row) in enumerate(df_endo_original.iterrows()):
+        with cols[idx % len(cols)]:
+            exclude_flags[i] = st.checkbox(
+                f"排除 {row['浓度(EU/mL)']} EU/mL",
+                key=f"exclude_{i}",
+                value=False
+            )
+
+    excluded_indices = [i for i, flag in exclude_flags.items() if flag]
+    df_filtered = df_endo_original[~df_endo_original.index.isin(excluded_indices)].copy()
+
+    st.info(f"纳入计算的点数: **{len(df_filtered)}** / {len(df_endo_original)} (排除 {len(excluded_indices)} 个)")
+
+    data_ok = len(df_filtered) >= 3
+    if not data_ok:
+        st.warning("⚠️ 有效数据点少于3个，无法进行回归，请取消部分排除。")
+
+    if st.button("🚀 执行曲线拟合与系统验证", type="primary", disabled=not data_ok):
+        x = df_filtered["浓度(EU/mL)"].values
+        y = df_filtered["OD值"].values
+        slope, intercept, r2 = linear_regression(x, y)
+
+        col1, col2, col3 = st.columns(3)
+        col1.metric("斜率 (Slope)", f"{slope:.4f}")
+        col2.metric("截距 (Intercept)", f"{intercept:.4f}")
+        col3.metric("决定系数 (R²)", f"{r2:.4f}")
+
+        fig, _, _, _ = plot_endotoxin_curve(df_filtered)
+        st.plotly_chart(fig, use_container_width=True)
+
+        st.divider()
+        st.subheader("✅ 计算机化系统验证报告 (SST)")
+        checks, overall = perform_sst(df_filtered, slope, intercept, r2)
+
+        for check_name, result in checks.items():
+            if result["pass"]:
+                st.success(f"✔️ {check_name}: {result['value']} (合格)")
+            else:
+                st.error(f"❌ {check_name}: {result['value']} (不合格)")
+
+        if overall:
+            st.balloons()
+            st.success("### 🎉 系统适用性验证：**通过 (PASS)**\n\n该批次曲线符合药典要求。")
+        else:
+            st.error("### 🛑 系统适用性验证：**失败 (FAIL)**\n\n请检查标准品制备或排除异常点后重试。")
+
+        st.caption(f"📝 审计追踪：计算基于 {len(df_filtered)} 个数据点 (排除 {len(excluded_indices)} 个) | 时间: {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}")
+    else:
+        st.info("点击上方按钮生成曲线并进行系统适用性验证。")
